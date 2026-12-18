@@ -16,7 +16,7 @@ import sys
 import shutil
 import zipfile
 
-VERSION = sys.argv[1] if len(sys.argv) > 1 else "1.3.1"
+VERSION = sys.argv[1] if len(sys.argv) > 1 else "1.3.2"
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD_DIR = os.path.join(PROJECT_ROOT, "build")
 OUTPUT_NAME = f"Ext4Windows-{VERSION}-portable"
@@ -55,6 +55,8 @@ Ext4Windows v{VERSION} - Portable Release
 
 Mount ext4 Linux partitions on Windows.
 
+Includes support for 4Kn disks (4096-byte logical sectors).
+
 REQUIREMENTS:
   - Windows 10 or 11 (64-bit)
   - WinFsp 2.1.25156 system driver, bundled in this directory
@@ -71,7 +73,7 @@ COMMAND LINE:
   ext4windows quit
 
 MORE INFO:
-  https://github.com/Mateuscruz19/Ext4Windows
+  https://github.com/zz6zz666/Ext4Windows
 """
         zf.writestr(f"{OUTPUT_NAME}/README.txt", readme)
         print(f"  + README.txt")

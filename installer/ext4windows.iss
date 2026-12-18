@@ -9,9 +9,9 @@
 ; The installer will be created in the "Output" folder.
 
 #define MyAppName "Ext4Windows"
-#define MyAppVersion "1.3.1"
+#define MyAppVersion "1.3.2"
 #define MyAppPublisher "Ext4Windows"
-#define MyAppURL "https://github.com/Mateuscruz19/Ext4Windows"
+#define MyAppURL "https://github.com/zz6zz666/Ext4Windows"
 #define MyAppExeName "ext4windows.exe"
 #define WinFspMsiName "winfsp-2.1.25156.msi"
 
@@ -36,7 +36,7 @@ PrivilegesRequired=admin
 AppMutex=Local\Ext4WindowsServer
 UninstallDisplayIcon={app}\{#MyAppExeName}
 LicenseFile=..\LICENSE
-VersionInfoVersion=1.3.1.0
+VersionInfoVersion=1.3.2.0
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
