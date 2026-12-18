@@ -971,12 +971,31 @@ int gui_main()
     RegisterClassExW(&wc);
 
     // ── Calculate centered window position ──
-    int screen_w = GetSystemMetrics(SM_CXSCREEN);
-    int screen_h = GetSystemMetrics(SM_CYSCREEN);
-    int win_w = 900;
-    int win_h = 620;
-    int x = (screen_w - win_w) / 2;
-    int y = (screen_h - win_h) / 2;
+    // The manifest declares Per-Monitor V2 DPI awareness, so window
+    // coordinates are physical pixels. Scale the logical 900x620 layout by
+    // the system DPI and keep it inside the primary monitor work area.
+    UINT system_dpi = 96;
+    HDC screen_dc = GetDC(nullptr);
+    if (screen_dc) {
+        system_dpi = static_cast<UINT>(GetDeviceCaps(screen_dc, LOGPIXELSX));
+        ReleaseDC(nullptr, screen_dc);
+    }
+    if (system_dpi == 0)
+        system_dpi = 96;
+
+    RECT work_area = { 0, 0, GetSystemMetrics(SM_CXSCREEN),
+                            GetSystemMetrics(SM_CYSCREEN) };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0);
+    int work_w = work_area.right - work_area.left;
+    int work_h = work_area.bottom - work_area.top;
+    int win_w = MulDiv(900, static_cast<int>(system_dpi), 96);
+    int win_h = MulDiv(620, static_cast<int>(system_dpi), 96);
+    if (win_w > work_w * 9 / 10)
+        win_w = work_w * 9 / 10;
+    if (win_h > work_h * 9 / 10)
+        win_h = work_h * 9 / 10;
+    int x = work_area.left + (work_w - win_w) / 2;
+    int y = work_area.top + (work_h - win_h) / 2;
 
     // ── Create the window ──
     g_hwnd = CreateWindowExW(

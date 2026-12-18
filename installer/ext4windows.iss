@@ -9,7 +9,7 @@
 ; The installer will be created in the "Output" folder.
 
 #define MyAppName "Ext4Windows"
-#define MyAppVersion "1.3.3"
+#define MyAppVersion "1.3.4"
 #define MyAppPublisher "Ext4Windows"
 #define MyAppURL "https://github.com/zz6zz666/Ext4Windows"
 #define MyAppExeName "ext4windows.exe"
@@ -36,7 +36,7 @@ PrivilegesRequired=admin
 AppMutex=Local\Ext4WindowsServer
 UninstallDisplayIcon={app}\{#MyAppExeName}
 LicenseFile=..\LICENSE
-VersionInfoVersion=1.3.3.0
+VersionInfoVersion=1.3.4.0
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

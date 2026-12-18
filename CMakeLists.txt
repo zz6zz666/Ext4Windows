@@ -1,9 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-project(Ext4Windows VERSION 1.3.3 LANGUAGES C CXX)
+project(Ext4Windows VERSION 1.3.4 LANGUAGES C CXX)
 
-set(EXT4W_RELEASE_VERSION "${CMAKE_PROJECT_VERSION}" CACHE STRING
-    "User-visible Ext4Windows release version")
+set(EXT4W_RELEASE_VERSION "${CMAKE_PROJECT_VERSION}")
 
 # Pass version to C++ code as a compile-time define
 add_compile_definitions(EXT4W_VERSION="${EXT4W_RELEASE_VERSION}")
@@ -49,6 +48,12 @@ add_executable(ext4windows
 set_target_properties(ext4windows PROPERTIES WIN32_EXECUTABLE TRUE)
 
 target_include_directories(ext4windows PRIVATE src)
+
+# Embed the Per-Monitor V2 DPI-awareness application manifest.
+target_link_options(ext4windows PRIVATE
+    "/MANIFEST:EMBED"
+    "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/ext4windows.manifest"
+)
 
 target_link_libraries(ext4windows PRIVATE
     lwext4
