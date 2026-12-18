@@ -18,6 +18,7 @@
 #include "debug_log.hpp"
 
 #include <windows.h>
+#include <winioctl.h>
 #include <cstdio>
 #include <cstring>
 
@@ -25,7 +26,11 @@ extern "C" {
 #include <ext4_errno.h>
 }
 
-static constexpr uint32_t BLOCK_SIZE = 512;
+static constexpr uint32_t DEFAULT_BLOCK_SIZE = 512;
+// Large-sector (4Kn) disks expose 4096-byte logical sectors. The raw
+// partition handle must be accessed in multiples of its real sector size;
+// lwext4's physical block size is updated from the handle in part_open().
+static constexpr uint32_t MAX_BLOCK_SIZE = 4096;
 
 // Internal data for a partition-backed block device.
 // Uses Windows HANDLE (CreateFile/ReadFile/WriteFile) for raw disk I/O.
@@ -34,7 +39,7 @@ struct partition_blockdev_data {
     bool read_only;
     bool retain_handle_between_mounts;
     wchar_t path[256];
-    uint8_t block_buf[BLOCK_SIZE];
+    uint8_t block_buf[MAX_BLOCK_SIZE];
     ext4_blockdev_iface iface;
     ext4_blockdev bdev;
 };
@@ -56,6 +61,45 @@ static bool get_partition_size(HANDLE h, LARGE_INTEGER* out_size)
     }
 
     return false;
+}
+
+// Query the logical sector size exposed by the underlying disk. 512-byte
+// disks are common, while 4Kn disks require 4096-byte aligned transfers for
+// FILE_FLAG_NO_BUFFERING handles.
+static uint32_t query_logical_sector_size(HANDLE h)
+{
+    STORAGE_PROPERTY_QUERY query = {};
+    query.PropertyId = StorageAccessAlignmentProperty;
+    query.QueryType = PropertyStandardQuery;
+
+    STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR alignment = {};
+    DWORD bytes_returned = 0;
+    if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY,
+            &query, sizeof(query), &alignment, sizeof(alignment),
+            &bytes_returned, nullptr) &&
+        bytes_returned >= sizeof(alignment)) {
+        DWORD sector = alignment.BytesPerLogicalSector;
+        if (sector >= DEFAULT_BLOCK_SIZE && sector <= MAX_BLOCK_SIZE &&
+            (sector & (sector - 1)) == 0) {
+            return static_cast<uint32_t>(sector);
+        }
+    }
+
+    DISK_GEOMETRY_EX geometry = {};
+    bytes_returned = 0;
+    if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
+            nullptr, 0, &geometry, sizeof(geometry),
+            &bytes_returned, nullptr)) {
+        DWORD sector = geometry.Geometry.BytesPerSector;
+        if (sector >= DEFAULT_BLOCK_SIZE && sector <= MAX_BLOCK_SIZE &&
+            (sector & (sector - 1)) == 0) {
+            return static_cast<uint32_t>(sector);
+        }
+    }
+
+    dbg("query_logical_sector_size: falling back to %u (err=%lu)",
+        DEFAULT_BLOCK_SIZE, GetLastError());
+    return DEFAULT_BLOCK_SIZE;
 }
 
 static int part_open(struct ext4_blockdev* bdev)
@@ -89,12 +133,28 @@ static int part_open(struct ext4_blockdev* bdev)
         return EIO;
     }
 
-    bdev->bdif->ph_bcnt = static_cast<uint64_t>(size.QuadPart) / BLOCK_SIZE;
-    bdev->part_offset = 0;
-    bdev->part_size = static_cast<uint64_t>(size.QuadPart);
+    // lwext4 uses ph_bsize for all physical I/O and asserts that the ext4
+    // logical block size is a multiple of it. Set the real sector size before
+    // ext4_fs_init() reads the superblock through this block device.
+    uint32_t sector_size = query_logical_sector_size(data->handle);
+    uint64_t total_size = size.QuadPart > 0
+        ? static_cast<uint64_t>(size.QuadPart) : 0;
+    uint64_t block_count = total_size / sector_size;
+    if (block_count == 0) {
+        dbg("part_open: partition too small (size=%llu sector=%u)",
+            total_size, sector_size);
+        CloseHandle(data->handle);
+        data->handle = INVALID_HANDLE_VALUE;
+        return EIO;
+    }
 
-    dbg("part_open: size=%llu blocks=%llu",
-        bdev->part_size, bdev->bdif->ph_bcnt);
+    bdev->bdif->ph_bsize = sector_size;
+    bdev->bdif->ph_bcnt = block_count;
+    bdev->part_offset = 0;
+    bdev->part_size = block_count * sector_size;
+
+    dbg("part_open: size=%llu sector=%u blocks=%llu",
+        bdev->part_size, sector_size, bdev->bdif->ph_bcnt);
 
     return EOK;
 }
@@ -103,9 +163,20 @@ static int part_bread(struct ext4_blockdev* bdev, void* buf, uint64_t blk_id,
                        uint32_t blk_cnt)
 {
     auto* data = static_cast<partition_blockdev_data*>(bdev->bdif->p_user);
+    uint32_t sector_size = bdev->bdif->ph_bsize;
+
+    if (blk_cnt == 0)
+        return EOK;
+
+    // Guard against integer overflow: blk_cnt * sector_size
+    if (sector_size == 0 || blk_cnt > 0xFFFFFFFFULL / sector_size)
+        return ENOMEM;
+
+    if (blk_id > static_cast<uint64_t>(INT64_MAX) / sector_size)
+        return EIO;
 
     LARGE_INTEGER offset;
-    offset.QuadPart = static_cast<int64_t>(blk_id) * BLOCK_SIZE;
+    offset.QuadPart = static_cast<int64_t>(blk_id * sector_size);
 
     if (!SetFilePointerEx(data->handle, offset, nullptr, FILE_BEGIN)) {
         dbg("part_bread: SetFilePointerEx failed blk=%llu err=%lu",
@@ -113,23 +184,19 @@ static int part_bread(struct ext4_blockdev* bdev, void* buf, uint64_t blk_id,
         return EIO;
     }
 
-    // Guard against integer overflow: blk_cnt * BLOCK_SIZE
-    if (blk_cnt > 0xFFFFFFFFULL / BLOCK_SIZE)
-        return ENOMEM;
-
-    DWORD bytes_to_read = static_cast<DWORD>(blk_cnt) * BLOCK_SIZE;
+    DWORD bytes_to_read = static_cast<DWORD>(blk_cnt * sector_size);
     DWORD bytes_read = 0;
 
     // FILE_FLAG_NO_BUFFERING requires the read buffer to be aligned to the
     // disk sector size. lwext4 may pass unaligned buffers, so we use an
     // aligned intermediate buffer and copy the data.
-    void* aligned_buf = _aligned_malloc(bytes_to_read, BLOCK_SIZE);
+    void* aligned_buf = _aligned_malloc(bytes_to_read, sector_size);
     if (!aligned_buf)
         return ENOMEM;
 
     if (!ReadFile(data->handle, aligned_buf, bytes_to_read, &bytes_read, nullptr)) {
-        dbg("part_bread: ReadFile failed blk=%llu cnt=%u err=%lu",
-            blk_id, blk_cnt, GetLastError());
+        dbg("part_bread: ReadFile failed blk=%llu cnt=%u sector=%u err=%lu",
+            blk_id, blk_cnt, sector_size, GetLastError());
         _aligned_free(aligned_buf);
         return EIO;
     }
@@ -151,31 +218,40 @@ static int part_bwrite(struct ext4_blockdev* bdev, const void* buf,
                         uint64_t blk_id, uint32_t blk_cnt)
 {
     auto* data = static_cast<partition_blockdev_data*>(bdev->bdif->p_user);
+    uint32_t sector_size = bdev->bdif->ph_bsize;
 
     if (data->read_only)
         return EPERM;
 
+    if (blk_cnt == 0)
+        return EOK;
+
+    // Guard against integer overflow: blk_cnt * sector_size
+    if (sector_size == 0 || blk_cnt > 0xFFFFFFFFULL / sector_size)
+        return ENOMEM;
+
+    if (blk_id > static_cast<uint64_t>(INT64_MAX) / sector_size)
+        return EIO;
+
     LARGE_INTEGER offset;
-    offset.QuadPart = static_cast<int64_t>(blk_id) * BLOCK_SIZE;
+    offset.QuadPart = static_cast<int64_t>(blk_id * sector_size);
 
     if (!SetFilePointerEx(data->handle, offset, nullptr, FILE_BEGIN))
         return EIO;
 
-    // Guard against integer overflow: blk_cnt * BLOCK_SIZE
-    if (blk_cnt > 0xFFFFFFFFULL / BLOCK_SIZE)
-        return ENOMEM;
-
-    DWORD bytes_to_write = static_cast<DWORD>(blk_cnt) * BLOCK_SIZE;
+    DWORD bytes_to_write = static_cast<DWORD>(blk_cnt * sector_size);
     DWORD bytes_written = 0;
 
     // Use aligned buffer for FILE_FLAG_NO_BUFFERING compatibility
-    void* aligned_buf = _aligned_malloc(bytes_to_write, BLOCK_SIZE);
+    void* aligned_buf = _aligned_malloc(bytes_to_write, sector_size);
     if (!aligned_buf)
         return ENOMEM;
 
     memcpy(aligned_buf, buf, bytes_to_write);
 
     if (!WriteFile(data->handle, aligned_buf, bytes_to_write, &bytes_written, nullptr)) {
+        dbg("part_bwrite: WriteFile failed blk=%llu cnt=%u sector=%u err=%lu",
+            blk_id, blk_cnt, sector_size, GetLastError());
         _aligned_free(aligned_buf);
         return EIO;
     }
@@ -225,7 +301,7 @@ struct ext4_blockdev* create_partition_blockdev(const wchar_t* device_path,
     data->iface.bread = part_bread;
     data->iface.bwrite = part_bwrite;
     data->iface.close = part_close;
-    data->iface.ph_bsize = BLOCK_SIZE;
+    data->iface.ph_bsize = DEFAULT_BLOCK_SIZE;
     data->iface.ph_bcnt = 0; // Set during open
     data->iface.ph_bbuf = data->block_buf;
     data->iface.p_user = data;
@@ -256,7 +332,7 @@ struct ext4_blockdev* create_partition_blockdev_from_handle(void* handle,
     data->iface.bread = part_bread;
     data->iface.bwrite = part_bwrite;
     data->iface.close = part_close;
-    data->iface.ph_bsize = BLOCK_SIZE;
+    data->iface.ph_bsize = DEFAULT_BLOCK_SIZE;
     data->iface.ph_bcnt = 0;
     data->iface.ph_bbuf = data->block_buf;
     data->iface.p_user = data;
