@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-project(Ext4Windows VERSION 1.3.2 LANGUAGES C CXX)
+project(Ext4Windows VERSION 1.3.3 LANGUAGES C CXX)
 
 set(EXT4W_RELEASE_VERSION "${CMAKE_PROJECT_VERSION}" CACHE STRING
     "User-visible Ext4Windows release version")
@@ -42,6 +42,11 @@ add_executable(ext4windows
     src/gui/gui_main.cpp
     src/ext4windows.rc
 )
+
+# Build as a GUI-subsystem executable so double-clicking Ext4Windows never
+# allocates a console window (and never flashes one). CLI modes attach to the
+# parent console at runtime in main.cpp.
+set_target_properties(ext4windows PROPERTIES WIN32_EXECUTABLE TRUE)
 
 target_include_directories(ext4windows PRIVATE src)
 

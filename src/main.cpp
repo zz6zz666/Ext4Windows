@@ -853,7 +853,38 @@ static int do_scan(const wchar_t* mount_point, bool interactive,
                          mount_point, interactive, read_only);
 }
 
-int wmain(int argc, wchar_t* argv[])
+// GUI-subsystem binaries have no console by default. When the same executable
+// is invoked for a CLI subcommand, attach to the invoking terminal so output
+// and input still work without ever creating a visible console window.
+static void ensure_cli_console()
+{
+    HANDLE out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE err_handle = GetStdHandle(STD_ERROR_HANDLE);
+    HANDLE in_handle = GetStdHandle(STD_INPUT_HANDLE);
+
+    bool have_out = out_handle != nullptr && out_handle != INVALID_HANDLE_VALUE &&
+                    GetFileType(out_handle) != FILE_TYPE_UNKNOWN;
+    bool have_err = err_handle != nullptr && err_handle != INVALID_HANDLE_VALUE &&
+                    GetFileType(err_handle) != FILE_TYPE_UNKNOWN;
+    bool have_in = in_handle != nullptr && in_handle != INVALID_HANDLE_VALUE &&
+                   GetFileType(in_handle) != FILE_TYPE_UNKNOWN;
+
+    if (have_out && have_err && have_in)
+        return;
+
+    if (!AttachConsole(ATTACH_PARENT_PROCESS))
+        return;
+
+    FILE* f = nullptr;
+    if (!have_out)
+        freopen_s(&f, "CONOUT$", "w", stdout);
+    if (!have_err)
+        freopen_s(&f, "CONOUT$", "w", stderr);
+    if (!have_in)
+        freopen_s(&f, "CONIN$", "r", stdin);
+}
+
+static int ext4w_main(int argc, wchar_t* argv[])
 {
     // ── Parse global flags first ─────────────────────────────
     // Scan ALL arguments for --debug before doing anything else.
@@ -897,6 +928,16 @@ int wmain(int argc, wchar_t* argv[])
     // CLI mode: ext4windows <image> [drive] or ext4windows --scan [drive]
     if (argc >= 2 && subcmd_idx > 0) {
         const wchar_t* subcmd = argv[subcmd_idx];
+
+        // Internal helper processes are launched hidden and must not attach
+        // to (or create) a console.
+        const bool hidden_helper =
+            wcscmp(subcmd, L"--server-daemon") == 0 ||
+            wcscmp(subcmd, L"--server") == 0 ||
+            wcscmp(subcmd, L"--scan-save") == 0 ||
+            wcscmp(subcmd, L"--open-device") == 0;
+        if (!hidden_helper)
+            ensure_cli_console();
 
         // Check for --help / -h / /?
         if (wcscmp(subcmd, L"--help") == 0 ||
@@ -1032,9 +1073,25 @@ int wmain(int argc, wchar_t* argv[])
     // Use --tui to force the old terminal-based interactive mode:
     //   ext4windows --tui
     for (int i = 1; i < argc; i++) {
-        if (wcscmp(argv[i], L"--tui") == 0)
+        if (wcscmp(argv[i], L"--tui") == 0) {
+            ensure_cli_console();
             return interactive_main();
+        }
     }
 
     return gui_main();
+}
+
+// Entry point for the GUI-subsystem executable. CommandLineToArgvW preserves
+// the same argc/argv contract that wmain used.
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+{
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv)
+        return 1;
+
+    int result = ext4w_main(argc, argv);
+    LocalFree(argv);
+    return result;
 }
